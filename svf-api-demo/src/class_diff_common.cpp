@@ -150,7 +150,11 @@ std::string detectResourceDir() {
         std::string V = E->d_name;
         if (V.empty() || V[0] == '.')
             continue;
-        if (access((ClangDir + "/" + V + "/include/stddef.h").c_str(), R_OK) != 0)
+        std::string header = ClangDir;
+        header += "/";
+        header += V;
+        header += "/include/stddef.h";
+        if (access(header.c_str(), R_OK) != 0)
             continue;
         if (Best.empty() || std::atoi(V.c_str()) > std::atoi(Best.c_str()))
             Best = V;

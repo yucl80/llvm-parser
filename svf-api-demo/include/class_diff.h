@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <map>
 #include <set>
@@ -15,7 +16,7 @@
 
 namespace classdiff {
 
-enum class Backend { Source, Bitcode };
+enum class Backend : std::uint8_t { Source, Bitcode };
 
 struct MethodRecord {
     std::string key;       ///< stable identity across the two projects
@@ -69,7 +70,7 @@ struct Options {
     bool allowParseErrors = false;  ///< continue even when parsing failed
 };
 
-enum class Change { Added, Removed, Modified, Unchanged };
+enum class Change : std::uint8_t { Added, Removed, Modified, Unchanged };
 
 struct MethodDiff {
     Change change = Change::Unchanged;
@@ -128,7 +129,7 @@ void buildSnapshot(Snapshot& S, const Options& O,
 void buildBitcodeSnapshot(Snapshot& S, const Options& O);  // class_diff_bitcode.cpp
 
 //--- CLI (class_diff.cpp) ---------------------------------------------------
-enum class ParseResult { Ok, Help, Error };
+enum class ParseResult : std::uint8_t { Ok, Help, Error };
 ParseResult parseArgs(int argc, char** argv, Options& O, std::string& Error);
 void printUsage(const char* Prog, FILE* Out = stderr);
 

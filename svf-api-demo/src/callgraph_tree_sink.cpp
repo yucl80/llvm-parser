@@ -33,7 +33,7 @@ void TreeSink::span(const FuncInfo& info, unsigned id,
     r.depth = depth;
     r.cycle = cycle;
     r.callLoc = callLoc ? &*callLoc : nullptr;
-    spans_.push_back(std::move(r));
+    spans_.push_back(r);
 }
 
 void TreeSink::endEntry(const std::string& name, unsigned spans,

@@ -37,8 +37,8 @@
 namespace buganalyzer {
 namespace {
 
-enum class TriState { No, Yes, Unknown };
-enum class CrossKind { Local, Remote };
+enum class TriState : std::uint8_t { No, Yes, Unknown };
+enum class CrossKind : std::uint8_t { Local, Remote };
 
 using IndirectCallees = std::unordered_map<
     const llvm::CallBase*, std::vector<const llvm::Function*>>;

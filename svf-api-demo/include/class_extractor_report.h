@@ -19,7 +19,7 @@
 
 namespace classinfo {
 
-enum class InputType { Unknown, Bitcode, Source };
+enum class InputType : std::uint8_t { Unknown, Bitcode, Source };
 
 struct BaseInfo {
     std::string name;       ///< qualified base class name

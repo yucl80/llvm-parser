@@ -160,7 +160,7 @@ bool getMaximumUnsignedValue(const llvm::Value* value,
 }
 
 bool getWcharSize(const llvm::Module& module, std::uint64_t& size) {
-    const llvm::Triple triple(module.getTargetTriple());
+    const llvm::Triple& triple = llvm::Triple(module.getTargetTriple());
     if (triple.getArch() == llvm::Triple::UnknownArch)
         return false;
     size = triple.isOSWindows() ? 2 : 4;

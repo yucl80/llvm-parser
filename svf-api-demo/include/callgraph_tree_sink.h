@@ -10,20 +10,6 @@
 #include <string>
 #include <vector>
 
-/// One span produced by the traversal, as stored by the tree renderer.
-/// The pointers refer to the FuncInfo and call-site caches, whose elements
-/// remain stable for the whole report.
-struct SpanRecord {
-    const FuncInfo* info;
-    unsigned parent = 0;
-    bool hasParent = false;
-    bool indirect = false;
-    unsigned depth = 0;
-    bool cycle = false;
-    bool isLast = false;  ///< filled by renderAll: last child of its parent
-    const CallSiteLoc* callLoc = nullptr;
-};
-
 /// Human-readable layout: each entry's call chain as an indented ASCII tree.
 /// Every span is labelled with its call mode (`[root]`, `[direct]` or
 /// `[indirect]`, plus `[cycle]` on back-edges), mirroring the TSV `kind`

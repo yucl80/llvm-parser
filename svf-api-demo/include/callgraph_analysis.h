@@ -3,6 +3,7 @@
 
 #include <llvm/IR/Module.h>
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -76,13 +77,17 @@ struct AnalysisConfig {
 
     /// Report rendering. Tree (default) renders each entry's call chain as an
     /// indented ASCII tree (├──/└── connectors, [indirect]/[cycle] markers,
-    /// call-site locations) for human reading; Tsv streams one tab-separated
-    /// span per line. Both carry exactly the same spans; the tree view buffers
-    /// one entry's spans in memory to place the connectors.
-    enum class ReportFormat { Tsv, Tree };
+    /// call-site locations) for human reading; Ptree streams one line per
+    /// span with a leading depth column and fixed TAB-separated fields, so a
+    /// program only needs splitlines + split('\t') (no JSON, no paren stack);
+    /// Tsv streams one tab-separated span per line. `Sexp` is a deprecated
+    /// alias of Ptree. All three carry exactly the same spans; only the human
+    /// tree buffers an entry's spans to place connectors.
+    enum class ReportFormat : std::uint8_t { Tsv, Tree, Ptree, Sexp = Ptree };
     ReportFormat format = ReportFormat::Tree;
 
-    /// Output file path; empty => "<bitcode-stem>.callgraph.tree" (Tree) or
+    /// Output file path; empty => "<bitcode-stem>.callgraph.tree" (Tree),
+    /// "<bitcode-stem>.callgraph.ptree" (Ptree) or
     /// "<bitcode-stem>.callgraph.tsv" (Tsv).
     std::string outputFile;
 };

@@ -22,8 +22,9 @@ struct CallSiteLoc {
 /// function — demangled name, source location, std-exclusion — is computed
 /// once per unique function and reused across all its spans.
 struct FuncInfo {
-    std::string mangled;    ///< raw symbol name
-    std::string function;   ///< demangled name, params stripped
+    std::string mangled;      ///< raw symbol name
+    std::string function;     ///< demangled name, params stripped
+    std::string fullFunction; ///< demangled name with the complete signature
     std::string file;
     unsigned start = 0;
     unsigned end = 0;

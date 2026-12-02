@@ -157,7 +157,7 @@ const char* kindName(unsigned tag) {
 /// "<anonymous@file:line>" placeholder for lambdas / unnamed types.
 std::string displayName(const llvm::DIType* T) {
     if (!T) return "?";
-    const std::string name = T->getName().str();
+    std::string name = T->getName().str();
     if (!name.empty()) return name;
     const std::string file = T->getFilename().str();
     if (file.empty()) return "<anonymous>";
@@ -173,15 +173,20 @@ std::string qualifiedName(const llvm::DIType* T) {
     for (const llvm::DIScope* scope = T->getScope(); scope;) {
         if (const auto* outer =
                 llvm::dyn_cast<llvm::DICompositeType>(scope)) {
-            if (!outer->getName().empty())
-                prefix = outer->getName().str() + "::" + prefix;
+            if (!outer->getName().empty()) {
+                prefix.insert(0, "::");
+                prefix.insert(0, outer->getName().str());
+            }
             scope = outer->getScope();
         } else if (const auto* ns = llvm::dyn_cast<llvm::DINamespace>(scope)) {
-            if (!ns->getName().empty())
-                prefix = ns->getName().str() + "::" + prefix;
+            if (!ns->getName().empty()) {
+                prefix.insert(0, "::");
+                prefix.insert(0, ns->getName().str());
+            }
             scope = ns->getScope();
         } else if (const auto* fn = llvm::dyn_cast<llvm::DISubprogram>(scope)) {
-            prefix = fn->getName().str() + "()::" + prefix;
+            prefix.insert(0, "()::");
+            prefix.insert(0, fn->getName().str());
             scope = fn->getScope();
         } else {
             break;
@@ -319,7 +324,7 @@ public:
             if (!subprogram) continue;
             for (const llvm::BasicBlock& block : function) {
                 for (const llvm::Instruction& instruction : block) {
-                    const llvm::DebugLoc location = instruction.getDebugLoc();
+                    const llvm::DebugLoc& location = instruction.getDebugLoc();
                     if (!location ||
                         !location->getScope() ||
                         location->getScope()->getSubprogram() != subprogram)

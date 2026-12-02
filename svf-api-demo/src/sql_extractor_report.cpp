@@ -318,6 +318,7 @@ size_t countResolved(const SqlReport &Report) {
 
 std::vector<std::string> apiLabels(const SqlReport &Report) {
     std::vector<std::string> Labels;
+    Labels.reserve(Report.apis.size());
     for (const ApiSpec &Api : Report.apis)
         Labels.push_back(Api.name + ":" + std::to_string(Api.sqlArg));
     return Labels;

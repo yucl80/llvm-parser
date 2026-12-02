@@ -930,15 +930,19 @@ void reportPotentialDataRaces(
                             displayFunctionName(*entries[i]);
                         const std::string rightEntry =
                             displayFunctionName(*entries[j]);
+                        std::string raceMessage = "Shared memory '";
+                        raceMessage += memoryName;
+                        raceMessage +=
+                            "' has conflicting non-atomic accesses from "
+                            "concurrent entries '";
+                        raceMessage += leftEntry;
+                        raceMessage += "' and '";
+                        raceMessage += rightEntry;
+                        raceMessage += "' without a common recognized lock.";
                         addFinding(
                             findings, input, *left.function, *left.instruction,
                             "POTENTIAL_DATA_RACE", "CWE-362", "medium",
-                            "concurrency",
-                            "Shared memory '" + memoryName +
-                                "' has conflicting non-atomic accesses from "
-                                "concurrent entries '" + leftEntry + "' and '" +
-                                rightEntry +
-                                "' without a common recognized lock.");
+                            "concurrency", std::move(raceMessage));
                         reportedPair = true;
                         break;
                     }

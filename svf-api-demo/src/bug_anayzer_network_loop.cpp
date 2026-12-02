@@ -1,6 +1,7 @@
 #include <clang-c/Index.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -469,7 +470,7 @@ void collectFunctions(CXCursor cursor,
         collectFunctions(child, functions);
 }
 
-enum class StaticTruth {
+enum class StaticTruth : std::uint8_t {
     Unknown,
     True,
     False,

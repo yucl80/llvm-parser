@@ -54,6 +54,7 @@ add_library(svfanalyzer STATIC
     src/callgraph_output.cpp
     src/callgraph_tsv_sink.cpp
     src/callgraph_tree_sink.cpp
+    src/callgraph_ptree_sink.cpp
     src/callgraph_function_filter.cpp)
 target_include_directories(svfanalyzer PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include")

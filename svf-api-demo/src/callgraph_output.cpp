@@ -1,5 +1,6 @@
 #include "callgraph_output.h"
 
+#include "callgraph_ptree_sink.h"
 #include "callgraph_tsv_sink.h"
 #include "callgraph_tree_sink.h"
 
@@ -112,11 +113,13 @@ static const FuncInfo& getFuncInfo(const FunObjVar* func,
     info.mangled = func->getName();
     info.reachId = interner.get(func);
     const std::string& demangled = demangleFuncName(info.mangled);
+    // Keep both forms: the ptree layout reports the complete demangled
+    // signature, while the human tree / TSV keep the compact param-stripped
+    // name their readers expect.
+    info.fullFunction = demangled.empty() ? info.mangled : demangled;
     info.function = stripParams(demangled);
-    // Never emit a nameless span: if a demangled form ever defeats the
-    // parameter-list stripping, fall back to the full demangled (or raw) name.
     if (info.function.empty())
-        info.function = demangled.empty() ? info.mangled : demangled;
+        info.function = info.fullFunction;
     if (const FuncLineRange* range = filter.findLineRange(info.mangled);
         range && range->hasInfo) {
         info.file = range->file;
@@ -333,15 +336,20 @@ static CallGraphNode* resolveEntry(CallGraph* cg, const std::string& name) {
     return baseMatches.empty() ? nullptr : baseMatches.front();
 }
 
-/// Default report path: "<bitcode-stem>.callgraph.tsv", or
-/// "<bitcode-stem>.callgraph.tree" for the tree layout.
-static std::string defaultOutputPath(const llvm::Module& M, bool treeFormat) {
+/// Default report path: "<bitcode-stem>.callgraph.<ext>", where ext is tree,
+/// ptree or tsv for the corresponding layout.
+static std::string defaultOutputPath(const llvm::Module& M,
+                                     AnalysisConfig::ReportFormat format) {
     std::string id = M.getModuleIdentifier();
     size_t dot = id.rfind('.');
     if (!id.empty() && dot != std::string::npos)
         id = id.substr(0, dot);
-    return (id.empty() ? "callgraph" : id) +
-           (treeFormat ? ".callgraph.tree" : ".callgraph.tsv");
+    const char* ext = ".callgraph.tsv";
+    if (format == AnalysisConfig::ReportFormat::Tree)
+        ext = ".callgraph.tree";
+    else if (format == AnalysisConfig::ReportFormat::Ptree)
+        ext = ".callgraph.ptree";
+    return (id.empty() ? "callgraph" : id) + ext;
 }
 
 void writeCallGraphReport(const llvm::Module& M,
@@ -355,15 +363,15 @@ void writeCallGraphReport(const llvm::Module& M,
 
     // Stream the report to a file: header, then one entry block per resolved
     // entry with its spans written as they are generated. Peak memory is
-    // O(depth + unique functions + unique edges) for the TSV layout, not
-    // O(span count), so multi-million-span trees no longer balloon; the tree
-    // layout additionally buffers one entry's spans to place the connectors.
-    // The reverse value map and the per-edge call-site-location cache are
-    // shared across entries (edges are stable objects), so call locations are
-    // extracted once.
+    // O(depth + unique functions + unique edges) for the streamed layouts, not
+    // O(span count), so multi-million-span trees no longer balloon; only the
+    // human tree buffers one entry's spans to place connectors. The reverse
+    // value map and the per-edge call-site-location cache are shared across
+    // entries (edges are stable objects), so call locations are extracted once.
     const bool treeFormat = config.format == AnalysisConfig::ReportFormat::Tree;
+    const bool ptreeFormat = config.format == AnalysisConfig::ReportFormat::Ptree;
     std::string outPath = config.outputFile.empty()
-        ? defaultOutputPath(M, treeFormat)
+        ? defaultOutputPath(M, config.format)
         : config.outputFile;
     static char outBuf[4 << 20];
     std::filebuf fb;
@@ -376,8 +384,10 @@ void writeCallGraphReport(const llvm::Module& M,
     std::ostream os(&fb);
     TsvSink tsvSink(os);
     TreeSink treeSink(os);
+    PtreeSink ptreeSink(os);
     SpanSink& sink = treeFormat ? static_cast<SpanSink&>(treeSink)
-                                : static_cast<SpanSink&>(tsvSink);
+                   : ptreeFormat ? static_cast<SpanSink&>(ptreeSink)
+                                 : static_cast<SpanSink&>(tsvSink);
     LLVMModuleSet* modSet = LLVMModuleSet::getLLVMModuleSet();
     std::unordered_map<const CallGraphEdge*, std::optional<CallSiteLoc>> callSiteLocCache;
     NameInterner interner;

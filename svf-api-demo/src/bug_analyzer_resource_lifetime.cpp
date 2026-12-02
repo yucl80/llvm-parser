@@ -13,6 +13,7 @@
 #include <llvm/IR/Operator.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <map>
 #include <set>
 #include <string>
@@ -23,7 +24,7 @@
 namespace buganalyzer {
 namespace {
 
-enum class ResourceKind {
+enum class ResourceKind : std::uint8_t {
     Malloc,
     New,
     NewArray,

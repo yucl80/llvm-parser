@@ -12,7 +12,7 @@ scenarios those inputs cannot verify on their own:
     and missing patterns, hidden-node callback grafting;
   * multiple, mangled, missing and filtered entries, --entry-file;
   * same-named internal functions across modules and explicit app roots;
-  * TSV escaping, both report layouts, indirect/cycle markers;
+  * TSV escaping, all three report layouts, indirect/cycle markers;
   * newly added operator-overload and functor call scenarios;
   * anonymous-namespace function names in the report;
   * CLI error paths.
@@ -183,6 +183,36 @@ class Suite:
                      if ln.startswith("#entry ")],
             ends=[ln for ln in lines if ln.startswith("#end ")],
         )
+
+    @staticmethod
+    def parse_ptree(text):
+        """Parse the ptree report: one line per node, fixed TAB columns."""
+        lines = text.splitlines()
+        spans = []
+        for line in lines:
+            if not line or line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            assert len(fields) == 11, "expected 11 ptree columns: %r" % line
+            spans.append({
+                "indent": len(line) - len(line.lstrip(" ")),
+                "depth": int(fields[0]),
+                "id": int(fields[1]),
+                "kind": fields[2],
+                "cycle": int(fields[3]),
+                "function": fields[4],
+                "mangled": fields[5],
+                "file": fields[6],
+                "start": int(fields[7]),
+                "end": int(fields[8]),
+                "call_file": fields[9],
+                "call_line": int(fields[10]),
+            })
+        ends = [ln.split("\t") for ln in lines if ln.startswith("#end\t")]
+        entries = [ln.split("\t")[1] for ln in lines
+                   if ln.startswith("#entry\t")]
+        return SimpleNamespace(lines=lines, spans=spans, entries=entries,
+                               ends=ends)
 
     @staticmethod
     def span_count(text, name="main"):
@@ -423,6 +453,71 @@ class Suite:
         self.expect("├──" in r.text and "│" in r.text, "missing tree branches")
         self.expect("[indirect]" in r.text, "missing [indirect] marker")
         self.expect("[cycle]" in r.text, "missing [cycle] marker")
+
+    def test_ptree_layout(self):
+        r = self.run_analyzer([self.bc["prog"]], fmt="ptree")
+        self.expect(r.rc == 0, "analyzer failed")
+        p = self.parse_ptree(r.text)
+        self.expect("#schema_version 2" in p.lines, "missing metadata header")
+        self.expect(p.entries == ["main"], "wrong #entry marker")
+        self.expect(len(p.ends) == 1 and p.ends[0][2:] == ["4", "4"],
+                    "wrong #end summary: %s" % p.ends)
+        self.expect(len(p.spans) == 4, "expected 4 spans, got %d" %
+                    len(p.spans))
+        root = p.spans[0]
+        self.expect(root["depth"] == 0 and root["indent"] == 0 and
+                    root["kind"] == "root" and root["cycle"] == 0 and
+                    root["function"] == "main" and root["call_line"] == 0,
+                    "wrong ptree root: %s" % root)
+        children = p.spans[1:]
+        self.expect([s["depth"] for s in children] == [1, 1, 1],
+                    "children must all be at depth 1")
+        self.expect([s["indent"] for s in children] == [2, 2, 2],
+                    "children must be visually indented by 2 spaces")
+        self.expect([s["kind"] for s in children] == ["direct"] * 3,
+                    "children must be direct calls")
+        self.expect([s["function"] for s in children] == ["foo", "bar", "zoo"],
+                    "wrong ptree call order")
+        self.expect(all(s["call_file"].endswith("test_prog.c") and
+                        s["call_line"] in (6, 7, 8) for s in children),
+                    "ptree call sites missing")
+        self.expect(all(s["file"] and s["start"] and s["end"]
+                        for s in p.spans), "definition locations missing")
+        alias = self.run_analyzer([self.bc["prog"]], fmt="sexp")
+        self.expect(alias.text == r.text,
+                    "sexp alias must produce the same ptree report")
+
+    def test_ptree_complex_tree_shape(self):
+        r = self.run_analyzer([self.bc["complex"]], fmt="ptree")
+        self.expect(r.rc == 0, "analyzer failed")
+        p = self.parse_ptree(r.text)
+        self.expect(len(p.ends) == 1, "expected one #end summary")
+        self.expect(len(p.spans) == int(p.ends[0][2]),
+                    "ptree span count disagrees with #end summary")
+        self.expect(all(s["depth"] == s["indent"] // 2 for s in p.spans),
+                    "visual indentation must match the depth column")
+        self.expect([s["id"] for s in p.spans] == list(range(len(p.spans))),
+                    "span ids must be dense and in pre-order")
+        self.expect(any(s["kind"] == "indirect" for s in p.spans),
+                    "no indirect call edges in ptree tree")
+        self.expect(any(s["cycle"] == 1 for s in p.spans),
+                    "no cycle back-edges in ptree tree")
+
+    def test_ptree_full_signatures(self):
+        r = self.run_analyzer(["--entry", "directCall", self.bc["complex"]],
+                              fmt="ptree")
+        self.expect(r.rc == 0, "analyzer failed")
+        p = self.parse_ptree(r.text)
+        self.expect(any(s["function"] == "directCall()" for s in p.spans),
+                    "ptree must report the full signature, got %s" %
+                    [s["function"] for s in p.spans])
+        self.expect(any(s["mangled"] == "_Z10directCallv" for s in p.spans),
+                    "mangled symbol column missing")
+        # The human tree and TSV keep their compact, param-stripped names.
+        tsv = self.run_analyzer(["--entry", "directCall", self.bc["complex"]])
+        self.expect(any(row[5] == "directCall"
+                        for row in self.parse(tsv.text).spans),
+                    "TSV function column should keep the compact name")
 
     def test_filter_file_and_callback_grafting(self):
         f = self.filter_file("filters_cb.txt",

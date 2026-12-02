@@ -52,10 +52,13 @@ static void printUsage(const char* prog) {
                  << "                     and '#' comments are skipped). Matched functions are\n"
                  << "                     hidden like library code: the user functions they\n"
                  << "                     call are still reported, their own callees are not\n"
-                 << "  --format <tsv|tree>\n"
+                 << "  --format <tsv|tree|ptree>\n"
                  << "                     Report layout: an indented call tree per entry\n"
                  << "                     with [indirect]/[cycle] markers and call-site\n"
-                 << "                     locations (default), or tab-separated spans\n"
+                 << "                     locations (default), tab-separated spans, or a\n"
+                 << "                     line-oriented tree (one node per line, depth\n"
+                 << "                     first, fixed TAB columns — easy to parse, no JSON)\n"
+                 << "                     (sexp is accepted as an alias for ptree)\n"
                  << "  --output <file>    Write the call-graph report to <file>\n"
                  << "                     (default based on the first bitcode input)\n";
 }
@@ -177,9 +180,12 @@ static AnalysisConfig parseFlags(int argc, char** argv,
                 config.format = AnalysisConfig::ReportFormat::Tsv;
             } else if (strcmp(fmt, "tree") == 0) {
                 config.format = AnalysisConfig::ReportFormat::Tree;
+            } else if (strcmp(fmt, "ptree") == 0 ||
+                       strcmp(fmt, "sexp") == 0) {
+                config.format = AnalysisConfig::ReportFormat::Ptree;
             } else {
                 llvm::errs() << "[ERROR] unknown --format '" << fmt
-                             << "' (expected tsv or tree)\n";
+                             << "' (expected tsv, tree or ptree)\n";
                 exit(1);
             }
         } else if (strcmp(argv[i], "--output") == 0 && i + 1 < argc) {

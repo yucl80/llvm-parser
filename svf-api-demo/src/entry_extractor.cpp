@@ -36,9 +36,9 @@
 //   aliased            Target of an externally visible GlobalAlias / ifunc.
 //   virtual-handler    Opt-in (--virtual-handlers): functions in _ZTV* tables.
 //
-// Output is a plain name list by default (feed it to
+// Output is a plain list of source-level names by default (feed it to
 // `clang_analyzer --entry-file <file>`), or structured JSON with --format json
-// carrying mangled/demangled names, source location and signature.
+// carrying source-level/mangled/demangled names, source location and signature.
 // Declarations without a body are never printed: they are library calls.
 //
 // Optimised (-O2/LTO) bitcode may have folded the constant tables and
@@ -89,8 +89,8 @@
 
 namespace {
 
-enum class Mode { Roots, Routes, Exported, All };
-enum class OutputFormat { Names, Json };
+enum class Mode : std::uint8_t { Roots, Routes, Exported, All };
+enum class OutputFormat : std::uint8_t { Names, Json };
 
 const char* modeName(Mode mode) {
     switch (mode) {
@@ -141,7 +141,8 @@ void printUsage(const char* prog) {
         << "                     Plain name list [default] or structured JSON\n"
         << "                     with mangled name, location and signature\n"
         << "  --include-library  Keep library/framework callbacks as entries\n"
-        << "  --demangle         Print demangled C++ names (names format)\n"
+        << "  --demangle         Print full demangled signatures (names format);\n"
+        << "                     source-level names are printed by default\n"
         << "  --verbose          Append reason and trigger (tab-separated)\n"
         << "                     to each name and print a summary on stderr\n"
         << "  --output <file>    Write to <file> instead of stdout\n"
@@ -169,8 +170,10 @@ void printUsage(const char* prog) {
 
 /// Why a function was recognised as a framework entry. Ordered by confidence:
 /// a route table beats a runtime registration, which beats a metadata hint.
-enum class HandlerKind { RouteTable = 0, Registration = 1, Annotation = 2,
-                         Retained = 3, Section = 4, Alias = 5, Virtual = 6 };
+enum class HandlerKind : std::uint8_t {
+    RouteTable = 0, Registration = 1, Annotation = 2,
+    Retained = 3, Section = 4, Alias = 5, Virtual = 6
+};
 
 const char* kindReason(HandlerKind kind) {
     switch (kind) {
@@ -201,26 +204,68 @@ std::string sanitize(std::string s) {
     return s;
 }
 
-/// Minimal JSON string escaping; the report contains user-controlled symbols.
+/// Length of the valid UTF-8 sequence starting at \p p, or 0 when the bytes
+/// are not a well-formed code point. LLVM symbol names may contain arbitrary
+/// bytes, so JSON output must be able to escape the invalid ones.
+unsigned utf8SequenceLength(const unsigned char* p, size_t remaining) {
+    if (!remaining)
+        return 0;
+    const unsigned char c = p[0];
+    unsigned need = 0;
+    uint32_t cp = 0;
+    if (c >= 0xc2 && c <= 0xdf) { need = 1; cp = c & 0x1f; }
+    else if (c >= 0xe0 && c <= 0xef) { need = 2; cp = c & 0x0f; }
+    else if (c >= 0xf0 && c <= 0xf4) { need = 3; cp = c & 0x07; }
+    else return 0;
+    if (need >= remaining)
+        return 0;
+    for (unsigned k = 1; k <= need; ++k) {
+        const unsigned char cc = p[k];
+        if ((cc & 0xc0) != 0x80)
+            return 0;
+        cp = (cp << 6) | (cc & 0x3f);
+    }
+    if ((need == 2 && cp < 0x800) || (need == 3 && cp < 0x10000) ||
+        cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+        return 0;
+    return need + 1;
+}
+
+/// JSON string escaping; the report contains user-controlled symbols. Valid
+/// UTF-8 is preserved, invalid bytes are emitted as \u00XX so the report stays
+/// parseable by strict JSON readers.
 std::string jsonEscape(llvm::StringRef s) {
     std::string out = "\"";
     char buf[7];
-    for (const unsigned char c : s) {
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
         switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\b': out += "\\b"; break;
-        case '\f': out += "\\f"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (c < 0x20) {
-                std::snprintf(buf, sizeof(buf), "\\u%04x", c);
-                out += buf;
-            } else {
-                out.push_back(static_cast<char>(c));
-            }
+        case '"': out += "\\\""; ++i; continue;
+        case '\\': out += "\\\\"; ++i; continue;
+        case '\b': out += "\\b"; ++i; continue;
+        case '\f': out += "\\f"; ++i; continue;
+        case '\n': out += "\\n"; ++i; continue;
+        case '\r': out += "\\r"; ++i; continue;
+        case '\t': out += "\\t"; ++i; continue;
+        default: break;
+        }
+        if (c < 0x20) {
+            std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+            out += buf;
+            ++i;
+        } else if (c < 0x80) {
+            out.push_back(static_cast<char>(c));
+            ++i;
+        } else if (const unsigned n =
+                       utf8SequenceLength(reinterpret_cast<const unsigned char*>(
+                                              s.data()) + i,
+                                          s.size() - i)) {
+            out.append(s.data() + i, n);
+            i += n;
+        } else {
+            std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+            out += buf;
+            ++i;
         }
     }
     out += '"';
@@ -348,11 +393,12 @@ std::string stringAt(const std::string& bytes, uint64_t offset) {
     if (offset >= bytes.size())
         return {};
     std::string out;
-    for (uint64_t i = offset; i < bytes.size() && out.size() < 256; ++i) {
+    for (uint64_t i = offset; i < bytes.size(); ++i) {
         const unsigned char c = static_cast<unsigned char>(bytes[i]);
         if (c == 0)
-            break;
-        if (c < 0x20 || c == 0x7f)
+            return validUtf8(out) ? out : std::string();
+        // A truncated prefix would be reported as if it were the full label.
+        if (out.size() >= 256 || c < 0x20 || c == 0x7f)
             return {};
         out.push_back(static_cast<char>(c));
     }
@@ -369,7 +415,7 @@ std::string extractLabel(const llvm::Constant* C, const llvm::DataLayout& DL,
     if (llvm::isa<llvm::ConstantDataArray>(C) ||
         llvm::isa<llvm::ConstantArray>(C) ||
         llvm::isa<llvm::GlobalVariable>(C)) {
-        const std::string text = stringAt(constantBytes(C), 0);
+        std::string text = stringAt(constantBytes(C), 0);
         if (!text.empty())
             return text;
         // Never descend into a global's aggregate operands here: RTTI objects
@@ -407,6 +453,41 @@ std::string extractLabel(const llvm::Constant* C, const llvm::DataLayout& DL,
             return {};
         const auto* base =
             llvm::dyn_cast<llvm::Constant>(gep->getPointerOperand());
+        if (!base)
+            return {};
+        // accumulateConstantOffset returns a byte offset in the original
+        // element size. constantBytes() converts wide strings to UTF-8 and
+        // stops at the first NUL, so indexing that result with a byte offset
+        // would silently return the pool's first label for every GEP. Decode
+        // from the element index instead, looking through the global that
+        // holds the pool.
+        const llvm::Constant* array = base;
+        if (const auto* GV = llvm::dyn_cast<llvm::GlobalVariable>(array))
+            array = GV->hasInitializer() ? GV->getInitializer() : nullptr;
+        if (array)
+            array = array->stripPointerCasts();
+        if (const auto* wide =
+                llvm::dyn_cast_or_null<llvm::ConstantDataArray>(array)) {
+            llvm::Type* element = wide->getElementType();
+            if (element->isIntegerTy(16) || element->isIntegerTy(32)) {
+                const uint64_t elemBytes = element->getPrimitiveSizeInBits() / 8;
+                const uint64_t index = offset.getZExtValue() / elemBytes;
+                if (index >= wide->getNumElements())
+                    return {};
+                std::string out;
+                for (unsigned i = static_cast<unsigned>(index);
+                     i < wide->getNumElements() && out.size() < 256; ++i) {
+                    const uint64_t cp = wide->getElementAsInteger(i);
+                    if (cp == 0)
+                        break;
+                    if (cp < 0x20 || cp == 0x7f || cp > 0x10ffff ||
+                        (cp >= 0xd800 && cp <= 0xdfff))
+                        return {};
+                    appendUtf8(out, static_cast<uint32_t>(cp));
+                }
+                return out;
+            }
+        }
         return stringAt(constantBytes(base), offset.getZExtValue());
     }
     if (const auto* CE = llvm::dyn_cast<llvm::ConstantExpr>(C)) {
@@ -459,7 +540,7 @@ std::string joinLabels(const std::vector<std::string>& labels,
     for (size_t i = 0; i < strings.size() && i < maxStrings; ++i)
         chosen.push_back(strings[i]);
     if (allLabels || strings.empty())
-        for (size_t i = 0; i < numbers.size() && i < (allLabels ? 4 : 4); ++i)
+        for (size_t i = 0; i < numbers.size() && i < 4; ++i)
             chosen.push_back(numbers[i]);
     const size_t maxChars = allLabels ? 240 : 120;
     std::string out;
@@ -486,7 +567,9 @@ void addHandler(HandlerMap& handlers, const llvm::Function* F,
     if (static_cast<int>(kind) < static_cast<int>(record.kind))
         record.kind = kind;
     const std::string clean = sanitize(trigger);
-    if (clean.empty() || record.trigger.find(clean) != std::string::npos)
+    // Substring containment is not a duplicate test: "foo" is contained in
+    // "call foo" but is a distinct trigger worth keeping.
+    if (clean.empty() || record.trigger == clean)
         return;
     if (record.trigger.size() + clean.size() > 200)
         return;
@@ -585,6 +668,28 @@ bool isCompilerInitStub(const std::string& raw) {
            raw.rfind("__cxx_global_var_init", 0) == 0;
 }
 
+/// Itanium ABI marks constructors (C1/C2/C3) and destructors (D0/D1/D2) as
+/// unqualified names inside a nested name, e.g. _ZN10SqlBuilderC2Ev or
+/// _ZN10SqlBuilderD0Ev. Their addresses are taken by vtables/RTTI and they
+/// have no in-module caller, but object lifecycle is not an entry point.
+bool isCtorOrDtorSymbol(llvm::StringRef raw) {
+    const size_t nested = raw.find('N');
+    if (nested == llvm::StringRef::npos)
+        return false;
+    static const char* kMarkers[] = {"C1E", "C2E", "C3E",
+                                     "D0E", "D1E", "D2E"};
+    for (const char* marker : kMarkers)
+        if (raw.find(marker, nested) != llvm::StringRef::npos)
+            return true;
+    return false;
+}
+
+/// Compiler-generated thunks are vtable plumbing, not source-level entries.
+bool isCompilerThunk(llvm::StringRef raw) {
+    return raw.starts_with("_ZTh") || raw.starts_with("_ZTv") ||
+           raw.starts_with("_ZTc") || raw.starts_with("_ZTt");
+}
+
 /// Program-entry symbols beyond main: platform, plugin and fuzzer entry
 /// points, plus user-supplied names (exact or "prefix*").
 bool isFrameworkEntryName(llvm::StringRef raw,
@@ -638,7 +743,11 @@ const llvm::Function* resolveAliaseeFunction(const llvm::Constant* C,
 bool isExternallyVisible(const llvm::GlobalValue& GV) {
     if (GV.hasLocalLinkage() || GV.hasAvailableExternallyLinkage())
         return false;
-    return GV.getVisibility() == llvm::GlobalValue::DefaultVisibility;
+    // Protected symbols are visible to (just not preemptable by) other
+    // modules; only hidden/internal visibility hides a definition.
+    const llvm::GlobalValue::VisibilityTypes visibility = GV.getVisibility();
+    return visibility == llvm::GlobalValue::DefaultVisibility ||
+           visibility == llvm::GlobalValue::ProtectedVisibility;
 }
 
 /// Functions reachable through externally visible aliases / ifuncs. Their
@@ -691,17 +800,44 @@ bool isMemcpyLike(const llvm::CallBase* CB) {
            name == "memmove";
 }
 
-/// Keys under which a store to (or a load from) a pointer may be indexed: the
-/// pointer itself and every enclosing GEP base, with casts stripped.
-void pointerKeys(const llvm::Value* P, std::vector<const llvm::Value*>& out,
+/// A store/load slot: the stripped base pointer plus the constant byte offset
+/// of the GEP chain. Keeping the offset in the key prevents two fields of the
+/// same table from contaminating each other in the local value flow.
+struct FlowKey {
+    const llvm::Value* base;
+    int64_t offset;
+    bool operator==(const FlowKey& other) const {
+        return base == other.base && offset == other.offset;
+    }
+};
+struct FlowKeyHash {
+    size_t operator()(const FlowKey& key) const {
+        return std::hash<const llvm::Value*>()(key.base) ^
+               (std::hash<int64_t>()(key.offset) >> 1);
+    }
+};
+
+void pointerKeys(const llvm::Value* P, const llvm::DataLayout& DL,
+                 std::vector<FlowKey>& out, int64_t delta = 0,
                  unsigned depth = 0) {
     if (!P || depth > 6)
         return;
-    const llvm::Value* key = P->stripPointerCasts();
+    const llvm::Value* stripped = P->stripPointerCasts();
+    if (const auto* gep = llvm::dyn_cast<llvm::GEPOperator>(stripped)) {
+        llvm::APInt offset(
+            DL.getIndexSizeInBits(gep->getPointerAddressSpace()), 0);
+        // A variable index cannot be folded into a single slot; fall back to
+        // the base with the offset accumulated so far (conservative).
+        const int64_t next = gep->accumulateConstantOffset(DL, offset)
+                                 ? delta + static_cast<int64_t>(
+                                               offset.getSExtValue())
+                                 : delta;
+        pointerKeys(gep->getPointerOperand(), DL, out, next, depth + 1);
+        return;
+    }
+    const FlowKey key{stripped, delta};
     if (std::find(out.begin(), out.end(), key) == out.end())
         out.push_back(key);
-    if (const auto* gep = llvm::dyn_cast<llvm::GEPOperator>(P))
-        pointerKeys(gep->getPointerOperand(), out, depth + 1);
 }
 
 /// Collect functions from a constant expression tree, including globals
@@ -745,7 +881,7 @@ void collectConstantFunctions(const llvm::Constant* C, unsigned depth,
 //===----------------------------------------------------------------------===//
 
 struct ValueFlow {
-    std::unordered_map<const llvm::Value*, std::vector<const llvm::Value*>>
+    std::unordered_map<FlowKey, std::vector<const llvm::Value*>, FlowKeyHash>
         stores;
     std::unordered_map<const llvm::Function*,
                        std::vector<const llvm::Value*>>
@@ -753,18 +889,20 @@ struct ValueFlow {
     std::unordered_map<const llvm::Argument*,
                        std::vector<const llvm::Value*>>
         args;
+    const llvm::DataLayout* dl = nullptr;
 };
 
 ValueFlow buildValueFlow(const llvm::Module& M) {
     ValueFlow flow;
+    flow.dl = &M.getDataLayout();
     for (const llvm::Function& F : M) {
         if (F.isDeclaration() || F.isIntrinsic())
             continue;
         for (const llvm::Instruction& I : llvm::instructions(F)) {
             if (const auto* SI = llvm::dyn_cast<llvm::StoreInst>(&I)) {
-                std::vector<const llvm::Value*> keys;
-                pointerKeys(SI->getPointerOperand(), keys);
-                for (const llvm::Value* key : keys)
+                std::vector<FlowKey> keys;
+                pointerKeys(SI->getPointerOperand(), *flow.dl, keys);
+                for (const FlowKey& key : keys)
                     flow.stores[key].push_back(SI->getValueOperand());
             } else if (const auto* RI = llvm::dyn_cast<llvm::ReturnInst>(&I)) {
                 if (RI->getReturnValue())
@@ -780,9 +918,9 @@ ValueFlow buildValueFlow(const llvm::Module& M) {
                             CB->getArgOperand(a));
                 }
                 if (isMemcpyLike(CB) && CB->arg_size() >= 2) {
-                    std::vector<const llvm::Value*> keys;
-                    pointerKeys(CB->getArgOperand(0), keys);
-                    for (const llvm::Value* key : keys)
+                    std::vector<FlowKey> keys;
+                    pointerKeys(CB->getArgOperand(0), *flow.dl, keys);
+                    for (const FlowKey& key : keys)
                         flow.stores[key].push_back(CB->getArgOperand(1));
                 }
             }
@@ -803,14 +941,14 @@ void collectStoredRefs(const llvm::Value* P, unsigned depth,
                        std::vector<const llvm::Function*>& out) {
     if (!P || depth > 8)
         return;
-    std::vector<const llvm::Value*> keys;
-    pointerKeys(P, keys);
-    for (const llvm::Value* key : keys) {
+    std::vector<FlowKey> keys;
+    pointerKeys(P, *flow.dl, keys);
+    for (const FlowKey& key : keys) {
         const auto stores = flow.stores.find(key);
         if (stores != flow.stores.end())
             for (const llvm::Value* stored : stores->second)
                 collectFunctionRefs(stored, depth + 1, flow, seen, out);
-        if (const auto* GV = llvm::dyn_cast<llvm::GlobalVariable>(key)) {
+        if (const auto* GV = llvm::dyn_cast<llvm::GlobalVariable>(key.base)) {
             const llvm::StringRef name = GV->getName();
             if (GV->hasInitializer() && !name.starts_with("llvm.") &&
                 !isRuntimeMetadataGlobal(name)) {
@@ -889,16 +1027,18 @@ void collectFunctionRefs(const llvm::Value* V, unsigned depth,
         collectFunctionRefs(Sel->getFalseValue(), depth + 1, flow, seen, out);
         return;
     }
-    if (const auto* CI = llvm::dyn_cast<llvm::CallInst>(I)) {
+    // CallBase covers call, invoke and callbr; C++ EH code at -O0 returns
+    // function pointers through invoke, which a CallInst-only check missed.
+    if (const auto* CB = llvm::dyn_cast<llvm::CallBase>(I)) {
         if (const auto* callee = llvm::dyn_cast_or_null<llvm::Function>(
-                CI->getCalledOperand()->stripPointerCasts())) {
+                CB->getCalledOperand()->stripPointerCasts())) {
             const auto it = flow.returns.find(callee);
             if (it != flow.returns.end())
                 for (const llvm::Value* returned : it->second)
                     collectFunctionRefs(returned, depth + 1, flow, seen, out);
         }
-        if (isMemcpyLike(CI) && CI->arg_size() >= 2)
-            collectFunctionRefs(CI->getArgOperand(1), depth + 1, flow, seen,
+        if (isMemcpyLike(CB) && CB->arg_size() >= 2)
+            collectFunctionRefs(CB->getArgOperand(1), depth + 1, flow, seen,
                                 out);
         return;
     }
@@ -1152,14 +1292,48 @@ bool pointsToLocalAlloca(const llvm::Value* V, unsigned depth = 0) {
     return false;
 }
 
+/// Source-level spelling of a symbol: demangle Itanium names and drop the
+/// parameter list, e.g. _Z13http_get_userRK11HttpRequest -> http_get_user.
+/// Overloads can collapse to the same name; JSON keeps "mangled" for callers
+/// that need to disambiguate.
+std::string sourceName(llvm::StringRef mangled) {
+    if (!mangled.starts_with("_Z"))
+        return mangled.str();
+    return stripParams(llvm::demangle(mangled.str()));
+}
+
 std::string readableName(llvm::StringRef mangled) {
-    std::string out = mangled.starts_with("_Z")
-                          ? stripParams(llvm::demangle(mangled.str()))
-                          : mangled.str();
+    std::string out = sourceName(mangled);
     // Template instantiations make registration contexts unreadably long.
     if (out.size() > 64)
         out.resize(64);
     return out;
+}
+
+/// Formal arguments that their own function invokes directly. Handing a
+/// callback to such a helper is an ordinary synchronous call, not registration;
+/// recording it would mark every callback of every helper as an entry.
+std::unordered_set<const llvm::Argument*>
+directlyInvokedArguments(const llvm::Module& M) {
+    std::unordered_set<const llvm::Argument*> invoked;
+    for (const llvm::Function& F : M) {
+        if (F.isDeclaration() || F.isIntrinsic())
+            continue;
+        for (const llvm::Argument& A : F.args()) {
+            for (const llvm::Instruction& I : llvm::instructions(F)) {
+                const auto* CB = llvm::dyn_cast<llvm::CallBase>(&I);
+                if (!CB || !CB->getCalledOperand())
+                    continue;
+                // The parameter usually reaches the callee operand through a
+                // bitcast (opaque-pointer IR), so strip casts before comparing.
+                if (CB->getCalledOperand()->stripPointerCasts() == &A) {
+                    invoked.insert(&A);
+                    break;
+                }
+            }
+        }
+    }
+    return invoked;
 }
 
 class RegistrationScanner {
@@ -1172,6 +1346,8 @@ public:
           initializers_(initializers), flow_(flow) {}
 
     HandlerMap run() {
+        const std::unordered_set<const llvm::Argument*> invokedArgs =
+            directlyInvokedArguments(M_);
         for (const llvm::Function& F : M_) {
             if (F.isDeclaration() || F.isIntrinsic())
                 continue;
@@ -1183,8 +1359,13 @@ public:
                     if (callee && callee->isIntrinsic() && !isMemcpyLike(CB))
                         continue;
                     const std::string context = describeCall(CB, inCtor);
-                    for (unsigned a = 0; a < CB->arg_size(); ++a)
+                    for (unsigned a = 0; a < CB->arg_size(); ++a) {
+                        if (!inCtor && callee && !callee->isDeclaration() &&
+                            a < callee->arg_size() &&
+                            invokedArgs.count(callee->getArg(a)))
+                            continue;  // helper calls the callback itself
                         record(CB->getArgOperand(a), context);
+                    }
                 } else if (const auto* SI =
                                llvm::dyn_cast<llvm::StoreInst>(&I)) {
                     if (pointsToLocalAlloca(SI->getPointerOperand()))
@@ -1667,9 +1848,7 @@ std::vector<Entry> collectEntries(const llvm::Module& M, const Options& opt) {
     for (auto it = handlers.begin(); it != handlers.end();) {
         const std::string raw = it->first->getName().str();
         const std::string demangled = llvm::demangle(raw);
-        if ((!opt.includeLibrary &&
-             looksLikeRuntimeSymbol(raw, demangled)) ||
-            filter.isFiltered(raw, demangled))
+        if (!opt.includeLibrary && looksLikeRuntimeSymbol(raw, demangled))
             it = handlers.erase(it);
         else
             ++it;
@@ -1716,6 +1895,8 @@ std::vector<Entry> collectEntries(const llvm::Module& M, const Options& opt) {
                 reason = kindReason(hit->second.kind);
                 detail = hit->second.trigger;
             } else if (!hasExternalCaller[comp[i]]) {
+                if (isCtorOrDtorSymbol(raw) || isCompilerThunk(raw))
+                    continue;  // object lifecycle / vtable plumbing
                 if (!opt.includeLibrary) {
                     if (isCompilerInitStub(raw) ||
                         tables.initializers().count(F))
@@ -1725,14 +1906,7 @@ std::vector<Entry> collectEntries(const llvm::Module& M, const Options& opt) {
                     const bool appByDebug = hasDebugInfo &&
                                            hasDebugForSymbol &&
                                            filter.isAppFunction(raw);
-                    const bool excludedByDebug =
-                        !opt.appSourceRoots.empty() && hasDebugInfo &&
-                        hasDebugForSymbol && filter.isExcluded(raw, demangled);
-                    if (filter.isFiltered(raw, demangled))
-                        continue;
-                    if (!appByDebug &&
-                        (looksLikeRuntimeSymbol(raw, demangled) ||
-                         excludedByDebug))
+                    if (!appByDebug && looksLikeRuntimeSymbol(raw, demangled))
                         continue;
                 }
                 reason = g.addressTaken[i] ? "callback" : "no-caller";
@@ -1754,10 +1928,22 @@ std::vector<Entry> collectEntries(const llvm::Module& M, const Options& opt) {
         }
         if (!reason)
             continue;
+        // --filter-file applies to every entry regardless of mode, reason or
+        // --include-library; applying it inside individual branches previously
+        // left program entries and exported/all modes unfiltered.
+        if (filter.isFiltered(raw, demangled))
+            continue;
+        if (!opt.includeLibrary && !opt.appSourceRoots.empty() && hasDebugInfo &&
+            filter.findLineRange(raw) != nullptr &&
+            filter.isExcluded(raw, demangled))
+            continue;
         Entry entry;
-        entry.name = opt.format == OutputFormat::Json
-                         ? raw
-                         : (opt.demangle ? demangled : raw);
+        // Names must match the source-level spelling, not the linker symbol.
+        // --demangle opts into the full demangled signature; JSON always keeps
+        // the exact symbols in "mangled" and "demangled".
+        entry.name = (opt.format == OutputFormat::Json || !opt.demangle)
+                         ? sourceName(raw)
+                         : demangled;
         entry.mangled = raw;
         entry.demangled = demangled;
         entry.reason = reason;
@@ -2064,7 +2250,13 @@ int main(int argc, char** argv) {
         for (const llvm::Function& F : *module)
             if (!F.isDeclaration() && !F.isIntrinsic())
                 ++defined;
-        llvm::errs() << "[INFO] " << opt.bcFiles.front() << ": " << defined
+        std::string modules;
+        for (const std::string& file : opt.bcFiles) {
+            if (!modules.empty())
+                modules += ", ";
+            modules += file;
+        }
+        llvm::errs() << "[INFO] " << modules << ": " << defined
                      << " defined functions, " << entries.size()
                      << " entries (mode=" << modeName(opt.mode) << ")\n";
     }

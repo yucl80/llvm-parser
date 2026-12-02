@@ -526,8 +526,10 @@ std::string detectResourceDir() {
     std::string Version = Entry->d_name;
     if (Version.empty() || Version[0] == '.')
       continue;
-    std::string Header =
-        ClangDir + "/" + Version + "/include/stddef.h";
+    std::string Header = ClangDir;
+    Header += "/";
+    Header += Version;
+    Header += "/include/stddef.h";
     if (access(Header.c_str(), R_OK) != 0)
       continue;
     if (Best.empty() ||

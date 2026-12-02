@@ -11,6 +11,7 @@ SVF-based call graph analysis tool that performs Andersen-style pointer analysis
 - **`svf-api-demo/src/callgraph_output.cpp`** / **`svf-api-demo/include/callgraph_output.h`** — Report writer: call-graph traversal into spans, metadata header, per-entry sink dispatch.
 - **`svf-api-demo/src/callgraph_tsv_sink.cpp`** / **`svf-api-demo/include/callgraph_tsv_sink.h`** — `TsvSink` (machine-readable tab-separated spans) plus the shared span-line/escaping writers.
 - **`svf-api-demo/src/callgraph_tree_sink.cpp`** / **`svf-api-demo/include/callgraph_tree_sink.h`** — `TreeSink` (indented ASCII call tree per entry).
+- **`svf-api-demo/src/callgraph_ptree_sink.cpp`** / **`svf-api-demo/include/callgraph_ptree_sink.h`** — `PtreeSink` (one line per span, depth first, fixed TAB columns; trivial for programs to parse without JSON).
 - **`svf-api-demo/include/callgraph_sink.h`** / **`svf-api-demo/include/callgraph_span.h`** — `SpanSink` traversal-output interface and the shared span data types.
 - **`svf-api-demo/src/callgraph_function_filter.cpp`** / **`svf-api-demo/include/function_filter.h`** — Library-code classification, user filter patterns, and debug-line ranges.
 - **`svf-api-demo/CMakeLists.txt`** — CMake build (out-of-source into `build/`): builds the analyzer, the native test program, and the test bitcode.
@@ -421,7 +422,7 @@ _dbg$
 | `--app-source-root <dir>` | Application source/header root for library classification (repeatable; relative to current directory) |
 | `--entry <name>` / `--entry-file <f>` | Call-graph entry functions (repeatable; demangled or mangled) |
 | `--filter-file <f>` | Hide functions matching the regexes in `<f>` (one per line), like library code: their direct user callees stay visible, their internal call tree does not |
-| `--format <tsv\|tree>` | Report layout: an indented ASCII call tree per entry (default) or tab-separated spans [default: tree] |
+| `--format <tsv\|tree\|ptree>` | Report layout: an indented ASCII call tree per entry (default), tab-separated spans, or a line-oriented tree with depth first and fixed TAB columns (easy to parse; `sexp` accepted as alias) [default: tree] |
 
 #### Analyze Multiple Bitcode Modules
 
@@ -524,9 +525,9 @@ pragmatic equivalent.
 
 ## Output Format
 
-The report comes in two layouts carrying exactly the same spans, selected with
-`--format` (default `tree`). The same metadata header and per-entry summary are
-written in both; the hiding rules and `--filter-file` apply identically.
+The report comes in three layouts carrying exactly the same spans, selected
+with `--format` (default `tree`). The same metadata and per-entry summary are
+written in each; the hiding rules and `--filter-file` apply identically.
 
 ### Tree Format (default)
 
@@ -551,8 +552,44 @@ main [root]
 ```
 
 The definition file / line-range columns are not repeated on tree lines —
-consult the TSV report for them. Unlike the fully streamed TSV layout, the tree
-buffers one entry's spans in memory to place the connectors.
+consult the ptree or TSV report for them. Unlike the fully streamed layouts,
+the tree buffers one entry's spans in memory to place the connectors.
+
+### Parseable Tree Format (ptree)
+
+`--format ptree` (default `<bitcode-stem>.callgraph.ptree`) writes one line per
+span. The first column is `depth`; the 2*depth leading spaces are only there so
+a human still sees a tree, and a parser can ignore them (`int()` accepts
+leading spaces). No parentheses, no multi-line records, no JSON: a reader only
+needs `splitlines()` and `split('\t')`. `sexp` is accepted as an alias.
+
+The shared `#` metadata header and `#entry` / `#end` markers are identical to
+TSV. Each span line has eleven fixed TAB-separated fields:
+
+```
+depth  id  kind  cycle  function  mangled  file  start  end  call_file  call_line
+```
+
+```
+#schema_version 2
+#bitcode build/tests/test_prog.bc
+#analysis pta=FlowSensitive context_sensitive=1 heap_model=0 exclude_std=1
+#entries main
+#entry	main
+0	0	root	0	main	main	tests/test_prog.c	5	9		0
+  1	1	direct	0	foo	foo	tests/test_prog.c	1	1	tests/test_prog.c	6
+  1	2	direct	0	bar	bar	tests/test_prog.c	2	2	tests/test_prog.c	7
+  1	3	direct	0	zoo	zoo	tests/test_prog.c	3	3	tests/test_prog.c	8
+#end	main	4	4
+```
+
+`function` is the complete demangled signature — parameter list included, no
+shortening — while `mangled` is the raw symbol. `kind` is `root`, `direct` or
+`indirect`; `cycle` is `0`/`1`. An empty `file` / `call_file` and `0` line
+numbers mean "absent". Strings escape backslash, tab, newline and CR just
+like TSV, so a field never contains a literal TAB or newline. Depth is the
+tree level: a child has depth = parent depth + 1. Lines are streamed as the
+tree is walked, so nothing is buffered.
 
 ### TSV Format
 

@@ -88,15 +88,20 @@ std::string diQualifiedName(const llvm::DIType* T) {
     std::string Prefix;
     for (const llvm::DIScope* Scope = T->getScope(); Scope;) {
         if (const auto* Outer = llvm::dyn_cast<llvm::DICompositeType>(Scope)) {
-            if (!Outer->getName().empty())
-                Prefix = Outer->getName().str() + "::" + Prefix;
+            if (!Outer->getName().empty()) {
+                Prefix.insert(0, "::");
+                Prefix.insert(0, Outer->getName().str());
+            }
             Scope = Outer->getScope();
         } else if (const auto* NS = llvm::dyn_cast<llvm::DINamespace>(Scope)) {
-            if (!NS->getName().empty())
-                Prefix = NS->getName().str() + "::" + Prefix;
+            if (!NS->getName().empty()) {
+                Prefix.insert(0, "::");
+                Prefix.insert(0, NS->getName().str());
+            }
             Scope = NS->getScope();
         } else if (const auto* FN = llvm::dyn_cast<llvm::DISubprogram>(Scope)) {
-            Prefix = FN->getName().str() + "()::" + Prefix;
+            Prefix.insert(0, "()::");
+            Prefix.insert(0, FN->getName().str());
             Scope = FN->getScope();
         } else {
             break;
